@@ -10,6 +10,8 @@ async def handleAbortMessage(conn: "ConnectionHandler"):
     conn.logger.bind(tag=TAG).info("Abort message received")
     # 设置成打断状态，会自动打断llm、tts任务
     conn.close_after_chat = False
+    # Orbis: ответ перебили (заговорили, пока он готовился) — он не прозвучал: следующий вопрос снова получит ответ
+    conn.orbis_answered = False
     conn.client_abort = True
     conn.clear_queues()
     # 打断客户端说话状态

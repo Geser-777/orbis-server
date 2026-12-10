@@ -30,6 +30,7 @@ class LLMProvider(LLMProviderBase):
         self.model_name = config.get("model_name")
         # 可选实例级思考强度: off/disabled/none/disable | low/medium/high | 空/其他=按域名默认
         self.thinking_mode = str(config.get("thinking") or "").strip().lower()
+        self.reasoning_effort_raw = str(config.get("reasoning_effort") or "").strip().lower()
         self.api_key = config.get("api_key")
         # 可选: 透传给后端的 chat_template_kwargs(供 vLLM/SGLang 等自托管 OpenAI 兼容后端使用)
         chat_template_kwargs = config.get("chat_template_kwargs")
@@ -97,6 +98,9 @@ class LLMProvider(LLMProviderBase):
     def _apply_thinking_disabled(self, request_params: dict):
         """思考模式控制: 实例配置(thinking)优先, 否则按域名默认表"""
         mode = getattr(self, "thinking_mode", "")
+        if self.reasoning_effort_raw:       # Orbis: reasoning_effort как есть (Groq: none / low / medium / high)
+            request_params.setdefault("extra_body", {})["reasoning_effort"] = self.reasoning_effort_raw
+            return
         if mode in ("keep", "passthrough", "default"):
             # 不干预: 既不发 thinking 参数也不查域名表(适用于强制思考/拒绝该参数的模型, 如 MaaS glm-5.3)
             return

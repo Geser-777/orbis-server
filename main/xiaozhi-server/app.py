@@ -47,6 +47,10 @@ async def monitor_stdin():
 async def main():
     check_ffmpeg_installed()
     config = await load_config()
+    # Orbis: локальные голоса (Piper / Silero / Vosk) — модели грузятся в фоне сразу при старте, а не на первой фразе
+    tts_name = config.get("selected_module", {}).get("TTS", "")
+    if config.get("TTS", {}).get(tts_name, {}).get("type") == "piper_local":
+        import core.providers.tts.piper_local  # noqa: F401
 
     # auth_key优先级：配置文件server.auth_key > manager-api.secret > 自动生成
     # auth_key用于jwt认证，比如视觉分析接口的jwt认证、ota接口的token生成与websocket认证

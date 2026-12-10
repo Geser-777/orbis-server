@@ -1149,6 +1149,49 @@ class ConnectionHandler:
         # 保存当前任务的sentence_id到局部变量，避免被新任务覆盖
         current_sentence_id = None
 
+        # Orbis (09.12.2026): один вопрос — один ответ. После ответа разговор закрывается, шар ждёт слова
+        # пробуждения; всё, что услышано после вопроса (разговор рядом), не идёт в модель.
+        if depth == 0 and self.config.get("orbis_one_answer"):
+            # слово пробуждения («Hi, ESP» — распознаётся как «High ESP», «ХАСБ»…) и обрывки в одно слово — не вопрос
+            words = re.findall(r"\w+", (query or "").lower())
+            if len(words) < 2 or re.search(r"\b(esp|есп|эсп|исп)\b", " ".join(words)):
+                self.logger.bind(tag=TAG).info(f"Orbis: не вопрос, пропущено: {query}")
+                return None
+            # «настрой вай-фай» — стенд уходит в режим настройки Wi-Fi (инструмент устройства self.system.reconfigure_wifi)
+            ql = (query or "").lower()
+            if re.search(r"(настр|сброс|перенастр)", ql) and re.search(r"(вай.?фай|wi.?fi|wifi|сеть|интернет)", ql):
+                mc = getattr(self, "mcp_client", None)
+                name = None
+                if mc:
+                    for sname, oname in mc.name_mapping.items():
+                        if oname == "self.system.reconfigure_wifi":
+                            name = sname
+                if name:
+                    from core.providers.tools.device_mcp.mcp_handler import call_mcp_tool
+                    self.logger.bind(tag=TAG).info("Orbis: стенд — в настройку Wi-Fi")
+                    asyncio.run_coroutine_threadsafe(call_mcp_tool(self, mc, name, "{}"), self.loop)
+                else:
+                    self.logger.bind(tag=TAG).warning("Orbis: у устройства нет инструмента настройки Wi-Fi")
+                return None
+            if re.search(r"\bголос", (query or "").lower()) and re.search(r"(покажи|прокрути|все)", (query or "").lower()):
+                from core.providers.tts import piper_local
+                if hasattr(self.tts, "ffmpeg_af"):         # только с Piper
+                    self.logger.bind(tag=TAG).info("Orbis: показ голосов")
+                    self.orbis_answered = True
+                    self.close_after_chat = True
+                    sid = str(uuid.uuid4().hex)
+                    self.sentence_id = sid
+                    self.tts.tts_text_queue.put(TTSMessageDTO(sentence_id=sid, sentence_type=SentenceType.FIRST, content_type=ContentType.ACTION))
+                    for t in piper_local.demo_sentences():
+                        self.tts.tts_one_sentence(self, ContentType.TEXT, content_detail=t + "\n", sentence_id=sid)
+                    self.tts.tts_text_queue.put(TTSMessageDTO(sentence_id=sid, sentence_type=SentenceType.LAST, content_type=ContentType.ACTION))
+                    return None
+            if getattr(self, "orbis_answered", False):
+                self.logger.bind(tag=TAG).info(f"Orbis: уже ответил, пропущено: {query}")
+                return None
+            self.orbis_answered = True
+            self.close_after_chat = True
+
         if query is not None:
             self.logger.bind(tag=TAG).info(f"大模型收到用户消息: {query}")
 
