@@ -4,6 +4,7 @@ import copy
 import json
 import re
 import uuid
+import random
 import time
 import queue
 import asyncio
@@ -81,6 +82,47 @@ DIRECT_ANSWER_TOOL = {
         },
     },
 }
+
+
+def orbis_split_answer(text):
+    """Orbis (10.12.2026): ответ модели «фраза … [суть] …» → (фраза для голоса без скобок, суть для надписи).
+    Скобок нет — короткий ответ целиком, длинный — последние три слова."""
+    t = re.sub(r"[«»\"“”„*_#]", "", text or "")
+    # смайлики и прочие картинки-знаки (модель ставит их вопреки запрету)
+    t = re.sub(r"[\U0001F000-\U0001FAFF☀-➿⬀-⯿️‍]", "", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    m = re.search(r"\[([^\[\]]+)\]", t)
+    speech = re.sub(r"\s+", " ", re.sub(r"[\[\]]", "", t)).strip()
+    if m and m.group(1).strip():
+        core = m.group(1)
+    else:
+        words = speech.split()
+        core = speech if len(words) <= 4 else " ".join(words[-3:])
+    core = core.strip(" .,;:—–-…")
+    words = core.split()
+    if len(words) > 5:
+        core = " ".join(words[:5])
+    return speech, core
+
+
+# Orbis (10.12.2026): запасные ответы — когда модель не ответила (лимит токенов, сбой, пусто). Файл читается при каждом
+# сбое — правится без перезапуска; строка — ответ, # — комментарий. Последние 12 не повторяются.
+ORBIS_FALLBACK_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "orbis_fallback.txt")
+_orbis_recent = deque(maxlen=12)
+
+
+def orbis_fallback_answer():
+    try:
+        with open(ORBIS_FALLBACK_FILE, encoding="utf-8") as f:
+            lines = [s.strip() for s in f if s.strip() and not s.lstrip().startswith("#")]
+    except OSError:
+        return None
+    if not lines:
+        return None
+    pool = [s for s in lines if s not in _orbis_recent] or lines
+    a = random.choice(pool)
+    _orbis_recent.append(a)
+    return a
 
 
 class ConnectionHandler:
@@ -1139,6 +1181,21 @@ class ConnectionHandler:
         if hasattr(self, "loop") and self.loop:
             asyncio.run_coroutine_threadsafe(self.func_handler._initialize(), self.loop)
 
+    def _orbis_fallback(self, sentence_id, why):
+        """Orbis: запасной ответ вместо ответа модели — голос целиком, суть — надпись на камне."""
+        a = orbis_fallback_answer() or get_system_error_response(self.config)
+        speech, core = orbis_split_answer(a)
+        self.logger.bind(tag=TAG).warning(f"Orbis: запасной ответ ({why}): голос «{speech}», надпись «{core}»")
+        self.orbis_core = core
+        self.tts.tts_text_queue.put(
+            TTSMessageDTO(
+                sentence_id=sentence_id,
+                sentence_type=SentenceType.MIDDLE,
+                content_type=ContentType.TEXT,
+                content_detail=speech,
+            )
+        )
+
     def change_system_prompt(self, prompt):
         self.prompt = prompt
         # 更新系统prompt至上下文
@@ -1292,6 +1349,15 @@ class ConnectionHandler:
                 )
         except Exception as e:
             self.logger.bind(tag=TAG).error(f"LLM 处理出错 {query}: {e}")
+            if depth == 0 and self.config.get("orbis_one_answer"):
+                self._orbis_fallback(current_sentence_id, f"ошибка модели: {str(e)[:80]}")
+                self.tts.tts_text_queue.put(
+                    TTSMessageDTO(
+                        sentence_id=current_sentence_id,
+                        sentence_type=SentenceType.LAST,
+                        content_type=ContentType.ACTION,
+                    )
+                )
             return None
 
         # 处理流式响应
@@ -1300,6 +1366,10 @@ class ConnectionHandler:
         tool_calls_list = []  # 格式: [{"id": "", "name": "", "arguments": ""}]
         content_arguments = ""
         emotion_flag = True
+        # Orbis (10.12.2026): ответ — фраза для голоса, суть в [скобках] — надпись на камне
+        orbis_split = depth == 0 and bool(self.config.get("orbis_one_answer"))
+        if depth == 0:
+            self.orbis_core = None
         try:
             for response in llm_responses:
                 if self.client_abort:
@@ -1358,6 +1428,8 @@ class ConnectionHandler:
                 if content is not None and len(content) > 0:
                     if not tool_call_flag:
                         response_message.append(content)
+                        if orbis_split:
+                            continue        # Orbis: ответ копится целиком, в голос — после разбора скобок
                         self.tts.tts_text_queue.put(
                             TTSMessageDTO(
                                 sentence_id=current_sentence_id,
@@ -1368,14 +1440,17 @@ class ConnectionHandler:
                         )
         except Exception as e:
             self.logger.bind(tag=TAG).error(f"LLM stream processing error: {e}")
-            self.tts.tts_text_queue.put(
-                TTSMessageDTO(
-                    sentence_id=current_sentence_id,
-                    sentence_type=SentenceType.MIDDLE,
-                    content_type=ContentType.TEXT,
-                    content_detail=get_system_error_response(self.config),
+            if orbis_split:
+                self._orbis_fallback(current_sentence_id, f"ошибка модели: {str(e)[:80]}")
+            else:
+                self.tts.tts_text_queue.put(
+                    TTSMessageDTO(
+                        sentence_id=current_sentence_id,
+                        sentence_type=SentenceType.MIDDLE,
+                        content_type=ContentType.TEXT,
+                        content_detail=get_system_error_response(self.config),
+                    )
                 )
-            )
             if depth == 0:
                 self.tts.tts_text_queue.put(
                     TTSMessageDTO(
@@ -1385,6 +1460,21 @@ class ConnectionHandler:
                     )
                 )
             return
+        if orbis_split and not tool_call_flag and not self.client_abort and not "".join(response_message).strip():
+            self._orbis_fallback(current_sentence_id, "модель ответила пусто")
+        elif orbis_split and not tool_call_flag and response_message:
+            speech, core = orbis_split_answer("".join(response_message))
+            self.logger.bind(tag=TAG).info(f"Orbis: голос «{speech}», надпись «{core}»")
+            self.orbis_core = core
+            if speech:
+                self.tts.tts_text_queue.put(
+                    TTSMessageDTO(
+                        sentence_id=current_sentence_id,
+                        sentence_type=SentenceType.MIDDLE,
+                        content_type=ContentType.TEXT,
+                        content_detail=speech,
+                    )
+                )
         # 处理function call
         if tool_call_flag:
             bHasError = False

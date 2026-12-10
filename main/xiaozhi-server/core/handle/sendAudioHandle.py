@@ -26,6 +26,11 @@ async def sendAudioMessage(conn: "ConnectionHandler", sentenceType, audios, text
         conn.tts.tts_audio_first_sentence = False
 
     if sentenceType == SentenceType.FIRST:
+        # Orbis: на шар — только суть (надпись на камне), один раз за ответ; голос звучит целиком
+        core = getattr(conn, "orbis_core", None)
+        if core is not None:
+            text = core or None
+            conn.orbis_core = ""
         # 同一句子的后续消息加入流控队列，其他情况立即发送
         if (
             hasattr(conn, "audio_rate_controller")
