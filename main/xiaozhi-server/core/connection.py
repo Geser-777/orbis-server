@@ -882,6 +882,14 @@ class ConnectionHandler:
         if tts is None:
             tts = DefaultTTS(self.config, delete_audio_file=True)
 
+        # Orbis (11.12.2026): голос оракула — какой выбран на шаре (заголовок Orbis-Voice, номер варианта)
+        v = (self.headers or {}).get("orbis-voice")
+        if v is not None and hasattr(tts, "set_orbis_variant"):
+            try:
+                tts.set_orbis_variant(int(v))
+            except ValueError:
+                pass
+
         return tts
 
     def _initialize_asr(self):

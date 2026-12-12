@@ -44,6 +44,26 @@ DEMO_VOICES = [
 ]
 _LOUD = "acompressor=threshold=-24dB:ratio=4:attack=5:release=120:makeup=6dB,alimiter=limit=0.95"
 
+# Голос оракула на выбор (Костя 11.12.2026: перебирать шторкой кноба). Шар шлёт номер в заголовке Orbis-Voice при каждом
+# подключении; тот же порядок — в прошивке (cc.c, make_voice.py). Громкость — как у «великана» в .config.yaml
+_LOUD_ORBIS = "acompressor=threshold=-24dB:ratio=4:attack=5:release=120:makeup=6dB,volume=12dB,alimiter=limit=0.97"
+ORBIS_VARIANTS = [
+    ("обычный", "vosk:4", ""),
+    ("ниже", "vosk:4", _deep(0.9, hall="30|60:0.25|0.15", bass=3)),
+    ("подземелье", "vosk:4", _deep(0.85)),
+    ("глубже", "vosk:4", _deep(0.8, bass=5)),
+    ("бездонно", "vosk:4", _deep(0.75, hall="50|95|150|220|300:0.38|0.3|0.24|0.18|0.12", bass=6)),
+    ("великан", "vosk:4", _deep(0.85, giant=True)),
+]
+
+
+def orbis_variant_af(i):
+    """Голос и фильтр варианта i (None — нет такого)."""
+    if not 0 <= i < len(ORBIS_VARIANTS):
+        return None
+    name, voice, af = ORBIS_VARIANTS[i]
+    return name, voice, af + _LOUD_ORBIS
+
 
 def _key(text):
     return "".join(ch for ch in text.lower() if ch.isalnum())
@@ -123,6 +143,12 @@ class TTSProvider(TTSProviderBase):
         # резать только по переводу строки: ответ оракула (одна строка) — целиком, показ голосов — по фразе
         self.first_sentence_punctuations = ("\n",)
         self.punctuations = ("\n",)
+
+    def set_orbis_variant(self, i):
+        v = orbis_variant_af(i)
+        if v:
+            name, self.voice, self.ffmpeg_af = v
+            logger.bind(tag=TAG).info(f"Orbis: голос «{name}» ({self.voice})")
 
     def generate_filename(self, extension=".wav"):
         return os.path.join(self.output_file, f"tts-{datetime.now().date()}@{uuid.uuid4().hex}{extension}")
